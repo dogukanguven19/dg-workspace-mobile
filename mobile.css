@@ -10,3 +10,4 @@
 .quick-chip,.quick-undo{width:auto;min-height:44px;padding:8px 12px;border:1px solid #bccdc2;font-size:13px}
 .quick-positive{background:#e6f1e8}
 .quick-status:empty{display:none}
+#useTrusted{display:inline-block;width:20px;height:20px;margin:0 6px 0 0;vertical-align:middle;padding:0}#trustedCode{font-weight:650;margin-top:2px}

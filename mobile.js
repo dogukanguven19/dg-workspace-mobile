@@ -1,5 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id),LIMIT=14*1024*1024,MAX_AUDIO=10*1024*1024;
+let trustedDevice=null;
 let db,assignment,entries=[],rating='',photos=[],audio=null,mediaUrls=[],rec=null,stream=null,recordTimer=null,recording=false,processing=false,exportBlob=null;
 let selection={section:'',standard:''},selected=new Set(),rememberedFileName='';
 const RATE={standard:['YES','NO','N/A'],information:['INFO','N/A'],rating:['Strongly Agree','Agree','Neutral','Disagree','Strongly Disagree'],star_staff:['STAR','N/A']};
@@ -61,7 +62,11 @@ async function startRecording(){
  rec.start(1000);recording=true;setBusy(false);$('record').hidden=true;$('stop').hidden=false;$('recordStatus').textContent='Recording…';recordTimer=setTimeout(finishRecording,5*60*1000)
  }catch(e){stopTracks();recording=false;setBusy(false);throw e}
 }
-function renderSaved(){
+function renderTrusted(){const enabled=!!trustedDevice;$('trustedTransfer').hidden=!enabled;$('trustedCode').textContent=enabled?'Trusted desktop · '+DGPack.shortCode(trustedDevice):'';$('exportPasswords').hidden=enabled&&$('useTrusted').checked}
+async function acceptPairing(a){if(!a.trusted_device)return;const descriptor=a.trusted_device;await DGPack.publicKey(descriptor);if(trustedDevice?.key_id===descriptor.key_id)return;if(!confirm('Trust this desktop? Compare code '+DGPack.shortCode(descriptor)+' with your computer before confirming.'))return;await DGPack.trustStore('phone',descriptor);trustedDevice=descriptor;$('useTrusted').checked=true;renderTrusted()}
+$('useTrusted').onchange=renderTrusted;
+$('forgetTrusted').onclick=guard(async()=>{if(!trustedDevice||!confirm('Forget the paired desktop? Your saved captures remain on this phone. You can export with a passphrase or pair again later.'))return;await DGPack.trustStore('phone',null);trustedDevice=null;renderTrusted();msg('Trusted desktop forgotten. Passphrase transfers are available.')});
+function renderSaved(){renderTrusted();
  $('captureList').replaceChildren();if(!entries.length){$('captureList').append(node('p','No captures yet.','hint'))}
  for(const e of entries){const card=node('article',undefined,'entry'),label=node('label'),checkbox=node('input');checkbox.type='checkbox';checkbox.checked=selected.has(e.id);checkbox.onchange=()=>checkbox.checked?selected.add(e.id):selected.delete(e.id);const body=node('div');const st=assignment.standards.find(s=>s.id===e.standard_id);body.append(node('strong',(e.version===2?(assignment.sections.find(s=>s.id===e.section_id)?.name||e.section_id)+' · General section note':st?st.number+' · '+st.title:e.standard_id)),node('small',e.recorded_at.replace('T',' ').slice(0,16)+(e.rating?' · '+e.rating:'')+' · '+e.photos.length+' photo(s)'+(e.audio?' · Voice':'')));if(e.note)body.append(node('p',e.note));label.append(checkbox,body);const actions=node('div',undefined,'entry-actions'),remove=node('button','Delete local capture','quiet danger');remove.onclick=guard(async()=>{if(!confirm('Delete this capture from this phone? Only delete after the desktop confirms import, or if you no longer need it.'))return;await del('captures',e.id);await loadEntries();msg('Local capture deleted.');});actions.append(remove);card.append(label,actions);$('captureList').append(card)}
 }
@@ -75,12 +80,12 @@ async function saveCapture(){
  finally{setBusy(false)}
 }
 async function createTransfer(){
- if(!selected.size)throw Error('Select at least one saved capture.');const p=$('exportPass').value;if(p!==$('exportConfirm').value)throw Error('Passphrases do not match.');
+ if(!selected.size)throw Error('Select at least one saved capture.');const paired=trustedDevice&&$('useTrusted').checked,p=$('exportPass').value;if(!paired&&p!==$('exportConfirm').value)throw Error('Passphrases do not match.');
  $('export').disabled=true;$('fileReady').hidden=true;exportBlob=null;
- try{exportBlob=await DGPack.seal({type:'dg-captures',version:1,evaluation_id:assignment.evaluation.id,captures:entries.filter(e=>selected.has(e.id))},p);rememberedFileName='DG-captures-'+new Date().toISOString().slice(0,10)+'-'+DGPack.id().slice(0,8)+'.dgpack';$('exportPass').value='';$('exportConfirm').value='';$('fileReady').hidden=false;msg('Encrypted transfer created. Save it before leaving.')}
+ try{const bundle={type:'dg-captures',version:1,evaluation_id:assignment.evaluation.id,captures:entries.filter(e=>selected.has(e.id))};exportBlob=paired?await DGPack.sealTrusted(bundle,trustedDevice):await DGPack.seal(bundle,p);rememberedFileName='DG-captures-'+new Date().toISOString().slice(0,10)+'-'+DGPack.id().slice(0,8)+'.dgpack';$('exportPass').value='';$('exportConfirm').value='';$('fileReady').hidden=false;msg('Encrypted transfer created. Save it before leaving.')}
  finally{$('export').disabled=false}
 }
-$('openAssignment').onclick=guard(async()=>{const b=$('openAssignment');b.disabled=true;try{const a=await DGPack.open($('assignmentFile').files[0],$('assignmentPass').value);validateAssignment(a);await put('assignments',a);$('assignmentPass').value='';$('assignmentFile').value='';await activate(a)}finally{b.disabled=false}});
+$('openAssignment').onclick=guard(async()=>{const b=$('openAssignment');b.disabled=true;try{const a=await DGPack.open($('assignmentFile').files[0],$('assignmentPass').value);validateAssignment(a);let pairingError='';if(a.trusted_device){try{await acceptPairing(a)}catch(e){pairingError='Assignment opened without new pairing: '+e.message}delete a.trusted_device}await put('assignments',a);$('assignmentPass').value='';$('assignmentFile').value='';await activate(a);if(pairingError)msg(pairingError,true)}finally{b.disabled=false}});
 $('resumeAssignment').onclick=guard(async()=>{const a=(await all('assignments')).find(a=>a.evaluation.id===$('existingAssignment').value);await activate(a)});
 $('switchAssignment').onclick=guard(async()=>{if(recording||processing)return;if(hasDraft()&&!confirm('Discard the unsaved capture?'))return;resetCapture();await setup()});
 $('captureTab').onclick=()=>showTab('capture');$('savedTab').onclick=()=>{if(!recording&&!processing){showTab('saved');clearMsg()}};
@@ -96,5 +101,5 @@ $('export').onclick=guard(createTransfer);$('download').onclick=()=>{if(exportBl
 $('share').onclick=guard(async()=>{if(!exportBlob)return;const file=new File([exportBlob],rememberedFileName,{type:'application/octet-stream'});if(navigator.canShare?.({files:[file]})){try{await navigator.share({files:[file],title:'DG Workspace encrypted transfer'})}catch(e){if(e.name!=='AbortError')throw e}}else DGPack.download(exportBlob,rememberedFileName)});
 window.addEventListener('pagehide',()=>{if(recording)finishRecording();stopTracks()});
 window.addEventListener('beforeunload',e=>{if(hasDraft()){e.preventDefault();e.returnValue=''}});
-async function init(){db=await openDB();await setup();if('serviceWorker' in navigator){try{await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;const cached=await caches.match('./quick_observations.js',{cacheName:'dg-mobile-shell-v3'});if(!cached){$('offlineStatus').textContent='Update pending';msg('Close and reopen the app online to finish the offline update.');return}$('offlineStatus').textContent='Offline ready · v3';}catch(_){$('offlineStatus').textContent='Offline cache unavailable';msg('Do not rely on offline use until the app shows Offline ready.',true)}}else $('offlineStatus').textContent='Offline cache unavailable';navigator.storage?.persist?.().catch(()=>{})}
+async function init(){db=await openDB();try{const d=await DGPack.trustStore('phone');if(d){await DGPack.publicKey(d);trustedDevice=d;$('useTrusted').checked=true}}catch(_){}renderTrusted();await setup();if('serviceWorker' in navigator){try{await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;const cached=await caches.match('./crypto.js',{cacheName:'dg-mobile-shell-v4'});if(!cached){$('offlineStatus').textContent='Update pending';msg('Close and reopen the app online to finish the offline update.');return}$('offlineStatus').textContent='Offline ready · v4';}catch(_){$('offlineStatus').textContent='Offline cache unavailable';msg('Do not rely on offline use until the app shows Offline ready.',true)}}else $('offlineStatus').textContent='Offline cache unavailable';navigator.storage?.persist?.().catch(()=>{})}
 guard(init)();
